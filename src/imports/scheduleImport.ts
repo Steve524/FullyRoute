@@ -451,17 +451,23 @@ export async function importScheduleFile(file: File, places: Building[]): Promis
   if (ext === 'ics') return { source: 'ics', ...parseIcs(await file.text(), places) }
   if (ext === 'csv') return { source: 'csv', ...parseCsv(await file.text(), places) }
   if (ext === 'pdf') {
-    const { pdfLines } = await import('./pdfText')
+    const { pdfLines, pdfOcrLines } = await import('./pdfText')
+    const buffer = await file.arrayBuffer()
     let lines: string[]
     try {
-      lines = await pdfLines(await file.arrayBuffer())
+      lines = await pdfLines(buffer.slice(0))
     } catch {
       throw new ScheduleImportError("We couldn't open that PDF. If it's password-protected, save an unprotected copy.")
     }
     if (!lines.length) {
-      throw new ScheduleImportError(
-        "That PDF has no selectable text (it's a picture of the page). Re-save it from Titan Online with “Save as PDF” instead of a screenshot or “Microsoft Print to PDF”, or upload a .csv or .ics file.",
-      )
+      // A picture of the page: fall back to reading it with OCR.
+      try {
+        lines = await pdfOcrLines(buffer.slice(0))
+      } catch {
+        throw new ScheduleImportError(
+          "That PDF is a picture of the page and we couldn't read it. Check your connection (the reader downloads once), or re-save it from Titan Online with “Save as PDF”, or upload a .csv or .ics file.",
+        )
+      }
     }
     return { source: 'pdf', ...parseTitanText(lines, places) }
   }

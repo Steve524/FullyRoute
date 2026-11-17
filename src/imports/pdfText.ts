@@ -6,6 +6,36 @@ GlobalWorkerOptions.workerSrc = workerUrl
 const MAX_PAGES = 20
 const SAME_LINE_PT = 3
 
+const OCR_PAGES = 3
+
+/** For PDFs that are only pictures: renders each page and reads it with OCR, all in the browser. */
+export async function pdfOcrLines(data: ArrayBuffer, onProgress?: (note: string) => void): Promise<string[]> {
+  const { createWorker } = await import('tesseract.js')
+  const task = getDocument({ data: new Uint8Array(data), enableXfa: false })
+  const doc = await task.promise
+  const worker = await createWorker('eng')
+  try {
+    const lines: string[] = []
+    const pages = Math.min(doc.numPages, OCR_PAGES)
+    for (let p = 1; p <= pages; p++) {
+      onProgress?.(`Reading page ${p} of ${pages}…`)
+      const page = await doc.getPage(p)
+      const viewport = page.getViewport({ scale: 2.5 })
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.ceil(viewport.width)
+      canvas.height = Math.ceil(viewport.height)
+      await page.render({ canvas, viewport }).promise
+      const { data: result } = await worker.recognize(canvas)
+      lines.push(...result.text.split('\n').map((l) => l.trim()).filter(Boolean))
+      page.cleanup()
+    }
+    return lines
+  } finally {
+    await worker.terminate()
+    await task.destroy()
+  }
+}
+
 /** Reads a PDF's text as visual lines (top to bottom, left to right) so table rows stay together. */
 export async function pdfLines(data: ArrayBuffer): Promise<string[]> {
   const task = getDocument({ data: new Uint8Array(data), enableXfa: false })
