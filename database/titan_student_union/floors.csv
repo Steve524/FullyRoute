@@ -1,0 +1,4 @@
+floor_id,building_id,building_name,floor_number,floor_name,image_path,svg_path,image_width_px,image_height_px,room_count,is_synthetic
+titan_student_union_f0,titan_student_union,Titan Student Union,0,Lower Level,plans/floor_0.png,plans/floor_0.svg,1962,1275,27,true
+titan_student_union_f1,titan_student_union,Titan Student Union,1,Standard Level,plans/floor_1.png,plans/floor_1.svg,1962,1275,22,true
+titan_student_union_f2,titan_student_union,Titan Student Union,2,Level 2,plans/floor_2.png,plans/floor_2.svg,1962,1275,16,true

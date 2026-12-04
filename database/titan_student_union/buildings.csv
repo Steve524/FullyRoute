@@ -1,0 +1,2 @@
+building_id,building_name,source_image,source_sha256,footprint_mask,source_width_px,source_height_px,floor_count,is_synthetic
+titan_student_union,Titan Student Union,references/titan_student_union.png,5f0b74df081c27b41d5ca59b5a54a48f75153eefbb77ef260d209faa6a01e0ab,masks/titan_student_union.png,654,425,3,true
