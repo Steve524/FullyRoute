@@ -7,8 +7,118 @@ import walkwaysData from './walkways.json'
 import walkwayAccessData from './walkway-access.json'
 import nearbyData from './nearby.json'
 import regionData from './region.json'
+import footprintsData from './footprints.json'
 import { distanceM } from './geo'
-import type { Building, Entrance, Graph, Interior, RegionData, ScheduleFile } from './types'
+import { distanceToPoly, pointInPoly, type RoutePoint } from './geometry'
+import type { Building, Entrance, Graph, Interior, PlanPoint, RegionData, ScheduleFile } from './types'
+
+// Tolerances for traced floor-plan geometry, in plan meters.
+const PLAN_SLACK_M = 0.5
+const MIN_OVERLAP_M2 = 0.5
+const MIN_OVERLAP_SHARE = 0.05
+// Below this, the plan is likely rotated/misplaced against its map footprint.
+const MIN_FOOTPRINT_IOU = 0.6
+
+const pt = ([x, y]: PlanPoint): RoutePoint => ({ x, y })
+const ring = (r: PlanPoint[]) => r.map(pt)
+const shoelace = (r: RoutePoint[]) =>
+  Math.abs(r.reduce((s, p, i) => s + p.x * r[(i + 1) % r.length].y - r[(i + 1) % r.length].x * p.y, 0)) / 2
+const inAny = (p: RoutePoint, rings: RoutePoint[][]) => rings.some((r) => pointInPoly(p, r))
+// How far a point lies outside a shell (0 when inside any ring).
+const outsideBy = (p: RoutePoint, rings: RoutePoint[][]) => Math.min(...rings.map((r) => distanceToPoly(p, r)))
+// Distance to the nearest edge, whether the point is inside or not.
+const toEdge = (p: RoutePoint, r: RoutePoint[]) =>
+  Math.min(
+    ...r.map((a, i) => {
+      const b = r[(i + 1) % r.length]
+      const [dx, dy] = [b.x - a.x, b.y - a.y]
+      const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1)))
+      return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy)
+    }),
+  )
+
+// Areas of two shapes and of their overlap, sampled on an n×n grid over both.
+function overlap(a: RoutePoint[][], b: RoutePoint[][], n: number) {
+  const all = [...a.flat(), ...b.flat()]
+  const [x0, x1] = [Math.min(...all.map((p) => p.x)), Math.max(...all.map((p) => p.x))]
+  const [y0, y1] = [Math.min(...all.map((p) => p.y)), Math.max(...all.map((p) => p.y))]
+  const cell = ((x1 - x0) * (y1 - y0)) / (n * n)
+  let inA = 0
+  let inB = 0
+  let both = 0
+  for (let i = 0; i < n; i++)
+    for (let j = 0; j < n; j++) {
+      const p = { x: x0 + ((i + 0.5) * (x1 - x0)) / n, y: y0 + ((j + 0.5) * (y1 - y0)) / n }
+      const ia = inAny(p, a)
+      const ib = inAny(p, b)
+      inA += +ia
+      inB += +ib
+      both += +(ia && ib)
+    }
+  return { a: inA * cell, b: inB * cell, both: both * cell }
+}
+
+const boxesTouch = (a: RoutePoint[], b: RoutePoint[]) =>
+  Math.max(...a.map((p) => p.x)) > Math.min(...b.map((p) => p.x)) &&
+  Math.max(...b.map((p) => p.x)) > Math.min(...a.map((p) => p.x)) &&
+  Math.max(...a.map((p) => p.y)) > Math.min(...b.map((p) => p.y)) &&
+  Math.max(...b.map((p) => p.y)) > Math.min(...a.map((p) => p.y))
+
+// Traced plans must be internally consistent and sit on their map footprint.
+function checkPlanGeometry(int: Interior, out: string[], warnings: string[]) {
+  const where = `interiors[${int.buildingId}]`
+  const shellOf = (floorId: string) => (int.floors.find((f) => f.id === floorId)?.outline ?? int.outline).map(ring)
+  const fmt = (n: number) => n.toFixed(1)
+
+  for (const f of int.floors) {
+    const shell = shellOf(f.id)
+    const rooms = f.rooms.map((r) => ({ r, poly: ring(r.poly) }))
+    for (const { r, poly } of rooms) {
+      const far = Math.max(...poly.map((p) => outsideBy(p, shell)))
+      if (far > PLAN_SLACK_M) out.push(`${where}: ${f.id} room ${r.number} extends ${fmt(far)} m outside the floor outline`)
+      const off = toEdge(pt(r.door), poly)
+      if (off > PLAN_SLACK_M) out.push(`${where}: ${f.id} room ${r.number} door is ${fmt(off)} m from its walls`)
+    }
+    for (let i = 0; i < rooms.length; i++)
+      for (let j = i + 1; j < rooms.length; j++) {
+        const [a, b] = [rooms[i], rooms[j]]
+        if (!boxesTouch(a.poly, b.poly)) continue
+        const o = overlap([a.poly], [b.poly], 24)
+        const smaller = Math.min(shoelace(a.poly), shoelace(b.poly))
+        if (o.both > MIN_OVERLAP_M2 && o.both > MIN_OVERLAP_SHARE * smaller)
+          out.push(`${where}: ${f.id} rooms ${a.r.number} and ${b.r.number} overlap by ~${fmt(o.both)} m²`)
+      }
+    for (const line of f.corridors)
+      for (const p of line) {
+        const far = outsideBy(pt(p), shell)
+        if (far > PLAN_SLACK_M) out.push(`${where}: ${f.id} corridor point [${p}] is ${fmt(far)} m outside the floor outline`)
+      }
+  }
+  for (const c of int.cores)
+    for (const floorId of c.floors) {
+      const far = outsideBy(pt(c.point), shellOf(floorId))
+      if (far > PLAN_SLACK_M) out.push(`${where}: core ${c.id} is ${fmt(far)} m outside the ${floorId} outline`)
+    }
+  for (const e of int.entrances) {
+    const far = outsideBy(pt(e.point), shellOf(e.floorId))
+    if (far > PLAN_SLACK_M) out.push(`${where}: entrance ${e.entranceId} is ${fmt(far)} m outside the ${e.floorId} outline`)
+  }
+
+  // Plan meters -> map px through `origin`; compare with the footprint traced from the map.
+  const footprint = (footprintsData as { name: string | null; poly: number[][] }[])
+    .filter((fp) => fp.name === int.name)
+    .map((fp) => fp.poly.map(([x, y]) => ({ x, y })))
+  if (!footprint.length) {
+    warnings.push(`${where}: no footprints.json outline named "${int.name}", so plan alignment isn't checked`)
+    return
+  }
+  const { x, y, metersPerPixel: mpp } = int.origin
+  const plan = int.outline.map((r) => r.map(([px, py]) => ({ x: x + px / mpp, y: y + py / mpp })))
+  const o = overlap(plan, footprint, 60)
+  const iou = o.both / (o.a + o.b - o.both)
+  if (iou < MIN_FOOTPRINT_IOU)
+    out.push(`${where}: outline overlaps its map footprint by only ${Math.round(iou * 100)}% (rotated or misplaced?)`)
+}
 
 export interface DataReport {
   problems: string[] // broken references or invalid values; should always be empty
@@ -76,6 +186,7 @@ export function checkData(): DataReport {
         `${where}: ${unlinked.length} of ${int.entrances.length} indoor entrances have no entrances.json door ` +
           `(${unlinked.join(', ')}), so indoor routes there can't start at the outdoor arrival door`,
       )
+    checkPlanGeometry(int, out, warnings)
   }
 
   for (const i of schedule.items) {
