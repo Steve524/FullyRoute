@@ -7,7 +7,13 @@ const topRoom = (int: Interior) => {
   return floor.rooms[0]
 }
 
+const floorOf = (int: Interior, roomId: string) => int.floors.find((f) => f.rooms.some((r) => r.id === roomId))!.id
+
 describe('findIndoorRoute', () => {
+  it('covers every mapped building', () => {
+    expect([...interiorByBuilding.keys()]).toEqual(expect.arrayContaining(['bldg-ec', 'bldg-h', 'bldg-cs', 'bldg-e']))
+  })
+
   for (const [buildingId, int] of interiorByBuilding) {
     describe(buildingId, () => {
       it('reaches a room on the top floor, entering at a known door', () => {
@@ -20,15 +26,21 @@ describe('findIndoorRoute', () => {
       })
 
       it('uses no stairs when step-free', () => {
-        const r = findIndoorRoute(int, topRoom(int).id, { stepFree: true })
-        if (r) expect(r.transfers.every((t) => t.core.type !== 'stairs')).toBe(true)
+        const room = topRoom(int)
+        const r = findIndoorRoute(int, room.id, { stepFree: true })
+        expect(r, room.id).not.toBeNull()
+        expect(r!.legs.at(-1)!.floorId).toBe(floorOf(int, room.id))
+        expect(r!.transfers.length).toBeGreaterThan(0)
+        expect(r!.transfers.every((t) => t.core.type === 'elevator')).toBe(true)
+        expect(r!.steps.map((s) => s.text)).not.toContainEqual(expect.stringMatching(/Take the stairs/))
       })
 
       it('starts at the requested entrance', () => {
         const room = topRoom(int)
         for (const e of int.entrances) {
           const r = findIndoorRoute(int, room.id, { fromEntranceId: e.entranceId })
-          if (r) expect(r.entranceId).toBe(e.entranceId)
+          expect(r, e.entranceId).not.toBeNull()
+          expect(r!.entranceId).toBe(e.entranceId)
         }
       })
 
